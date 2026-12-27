@@ -1,8 +1,8 @@
-# interrupt.library
-[![CMake](https://github.com/amigaports/interrupt.library/actions/workflows/cmake.yml/badge.svg)](https://github.com/amigaports/interrupt.library/actions/workflows/cmake.yml)
+# apic.intc
+[![CMake](https://github.com/amigaports/apic.intc/actions/workflows/cmake.yml/badge.svg)](https://github.com/amigaports/apic.intc/actions/workflows/cmake.yml)
 
 Native PC interrupt-controller support for AmigaOS 3.x running on Emu68.
-The library discovers hardware through `devicetree.resource` and manages
+The controller discovers hardware through `devicetree.resource` and manages
 local APIC and I/O APIC interrupts from the 68k side.
 
 It provides interrupt handlers, routing, priorities, masking, trigger/polarity
@@ -14,7 +14,9 @@ MMIO; x2APIC is not supported.
 `gic400.library` is a runtime compatibility alias. Both names share controller
 state and handlers. Existing GIC API vectors, register conventions, structures
 and error codes are preserved; PC extensions follow the original vectors.
-New applications should use `interrupt.library` and `<proto/interrupt.h>`.
+New drivers use `interrupt.library` v2 and `<proto/interrupt.h>`. The PC timer
+and CIA code open `apic.intc` with `<proto/apic.h>` for the PC extensions.
+Both APIs use the same APIC state.
 
 ## Building
 
@@ -27,10 +29,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
 cmake --build build --parallel
 ```
 
-CPM fetches the pinned build helpers and public `devicetree.resource` SDK.
-Outputs include `build/interrupt.library`, generated SDK bindings and
-`build/interrupt.library.h` for ROM embedding. Runtime initialization requires
-`devicetree.resource` and a compatible PC hardware description.
+CPM fetches the pinned interrupt core, build helpers and `devicetree.resource` SDK.
+Embed `build/interrupt.library.h` and `build/apic.intc.h` together. The core
+starts before the controller. On OS4 load `interrupt.library.kmod` before
+`apic.intc.kmod` and then `pcie.library.kmod`. Building the OS4 SDK requires
+AmigaPorts sfdc 1.15.
 
 ## License
 

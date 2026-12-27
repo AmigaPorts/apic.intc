@@ -105,6 +105,7 @@ static LONG openLocal(struct ApicState* state, APTR platform)
         return status;
     }
 
+    state->local_key = window.key;
     status = openLocalApic((APTR)window.address, window.size, &state->local);
     if (status) {
         return status;

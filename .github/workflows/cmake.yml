@@ -40,17 +40,17 @@ jobs:
 
     - name: Archive
       shell: bash
-      run: cd ${{runner.workspace}}/install && lha -c ./interrupt.library.lha *
+      run: cd ${{runner.workspace}}/install && lha -c ./apic.intc.lha *
 
     - name: Move archive
       shell: bash
       working-directory: ${{runner.workspace}}/
-      run: mv -fv ${{runner.workspace}}/install/interrupt.library.lha . 
+      run: mv -fv ${{runner.workspace}}/install/apic.intc.lha .
 
     - name: Upload Artifact
       uses: actions/upload-artifact@v7
       with:
-        path: ${{runner.workspace}}/interrupt.library.lha
+        path: ${{runner.workspace}}/apic.intc.lha
         retention-days: 2
         archive: false
 
@@ -64,7 +64,7 @@ jobs:
     - name: Download Artifact
       uses: actions/download-artifact@v8
       with:
-        name: interrupt.library.lha
+        name: apic.intc.lha
         path: ${{runner.workspace}}/uploads
     
     - name: Release

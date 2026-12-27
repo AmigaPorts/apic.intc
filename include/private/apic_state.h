@@ -29,6 +29,7 @@ struct ApicState {
     struct ExecIFace* exec;
     struct MMUIFace* mmu;
     APTR tree, root;
+    APTR local_key;
     struct ApicPage* pages;
     ULONG page_size;
     struct LocalApic local;

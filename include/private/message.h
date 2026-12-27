@@ -7,6 +7,7 @@
 struct MessageInterrupts {
     unsigned first_irq, blocks;
     uint8_t allocation[INTERRUPT_IRQ_LIMIT];
+    uint32_t core_messages[INTERRUPT_WORDS], retiring[INTERRUPT_WORDS];
 };
 
 // Initialize above all firmware-described wired IRQs. The owner retains this
@@ -32,3 +33,14 @@ int32_t allocateMessageInterrupts(struct MessageInterrupts* messages, struct Int
 // enabled or routed IRQs and APIC delivery without partially freeing the block.
 int32_t freeMessageInterrupts(struct MessageInterrupts* messages, struct InterruptVectors* vectors,
     const struct LocalApic* apic, struct PendingInterrupts* pending, unsigned first_irq, unsigned count);
+
+// interrupt.library may release individual lines from an aligned MSI block.
+// The caller holds the same exclusion used to allocate the block.
+static inline void splitMessageBlock(struct MessageInterrupts* registry, unsigned first, unsigned count)
+{
+    registry->blocks += count - 1;
+
+    for (unsigned i = 0; i < count; ++i) {
+        registry->allocation[first + i] = 1;
+    }
+}

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "apic_interface.h"
 #include "apic_state.h"
+#include "registration.h"
 
 #include <dos/dos.h>
 #include <exec/exec.h>
@@ -9,7 +10,7 @@
 static const char name[] = LIBRARY_NAME;
 static const char alias[] = "gic400.library";
 static const char id[] = VERSION_STRING;
-static const char aliasId[] = COMPATIBILITY_VERSTRING " interrupt.library alias";
+static const char aliasId[] = COMPATIBILITY_VERSTRING " apic.intc alias";
 
 struct SharedController {
     struct ApicState state;
@@ -138,6 +139,40 @@ static struct Library* createBase(struct ExecIFace* exec, struct ApicState* stat
     return library;
 }
 
+// Keep the original main interface on interrupt.library for existing OS4
+// binaries. Its private data names the same APIC state as the driver and alias.
+static BOOL publishControllers(struct SharedController* shared)
+{
+    struct ApicState* state = &shared->state;
+    struct ExecIFace* exec = state->exec;
+    struct Library* core = exec->OpenLibrary("interrupt.library", 2);
+
+    if (!core) {
+        return FALSE;
+    }
+
+    const struct TagItem tags[] = {
+        { MIT_DataSize, sizeof(state) },
+        { TAG_MORE, (ULONG)mainTags }
+    };
+    struct Interface* legacy = exec->MakeInterface(core, tags);
+
+    if (!legacy || legacy->Data.NegativeSize < sizeof(state) ||
+        !registerControllers(state, &state->domains, state->local_key, core)) {
+        if (legacy) {
+            exec->DeleteInterface(legacy);
+        }
+
+        exec->CloseLibrary(core);
+        return FALSE;
+    }
+
+    ((struct ApicState**)legacy)[-1] = state;
+    exec->AddInterface(core, legacy);
+    ++shared->bases[0]->lib_OpenCnt;
+    return TRUE;
+}
+
 static APTR init(APTR unused, BPTR seglist, struct ExecBase* sys)
 {
     (void)unused;
@@ -159,11 +194,17 @@ static APTR init(APTR unused, BPTR seglist, struct ExecBase* sys)
                 shared->bases[1] = createBase(exec, &shared->state, alias, aliasId);
             }
 
-            if (shared->bases[1] && !openApicState(sys, &shared->state)) {
+            BOOL ready = shared->bases[1] && !openApicState(sys, &shared->state);
+
+            if (ready && publishControllers(shared)) {
                 library = shared->bases[0];
                 exec->AddLibrary(library);
                 exec->AddLibrary(shared->bases[1]);
             } else {
+                if (ready) {
+                    closeApicState(&shared->state);
+                }
+
                 deleteBases(exec, shared);
             }
         }

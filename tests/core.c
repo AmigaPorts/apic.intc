@@ -1,0 +1,147 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+// Run under AmigaOS 3 on Q35 with the PC ROM. No device is programmed.
+// The pending tag delivers a software interrupt on an allocated MSI line.
+#include <exec/execbase.h>
+#include <dos/dosextens.h>
+#define __NOLIBBASE__
+#include <proto/exec.h>
+#include <proto/dos.h>
+#include <proto/interrupt.h>
+
+static ULONG countInterrupt(volatile ULONG* count asm("a1"))
+{
+    ++*count;
+    return 0;
+}
+
+static LONG check(struct ExecBase* SysBase, struct DosLibrary* DOSBase, struct Library* InterruptBase)
+{
+    struct InterruptController* wired = NULL;
+    struct InterruptController* local = NULL;
+    struct InterruptController* controller = NULL;
+
+    while ((controller = NextInterruptController(controller))) {
+        if (controller->ic_Ops->ico_AllocMessages) {
+            local = controller;
+        } else {
+            wired = controller;
+        }
+    }
+
+    struct InterruptRoute route;
+    const ULONG pin[] = {0, 1};
+
+    if (!wired || !local || ResolveInterrupt(wired->ic_Key, pin, 2, &route) ||
+        route.ir_Number != wired->ic_FirstNumber || route.ir_Flags != INTF_ACTIVE_LOW ||
+        ResolveInterrupt(wired->ic_Key, pin, 1, &route) != INTERR_DEVTREE) {
+        return 1;
+    }
+
+    struct InterruptMessage messages[4];
+    LONG result = AllocInterruptMessages(local->ic_Key, 4, INTMF_BLOCK, messages);
+
+    if (result) {
+        return 2;
+    }
+
+    LONG stage = 3;
+    ULONG irq = messages[0].im_Number;
+    volatile ULONG a = 0, b = 0;
+    struct Interrupt first = { .is_Data = (APTR)&a, .is_Code = (APTR)countInterrupt };
+    struct Interrupt second = { .is_Data = (APTR)&b, .is_Code = (APTR)countInterrupt };
+    ULONG servers = 0, enabled = 0;
+    struct TagItem get[] = {
+        {INTA_Servers, (ULONG)&servers}, {INTA_Enabled, (ULONG)&enabled}, {TAG_DONE, 0}
+    };
+    struct TagItem set[] = {{INTA_Pending, TRUE}, {TAG_DONE, 0}};
+
+    for (ULONG i = 0; i < 4; ++i) {
+        if ((messages[0].im_Data & 3) || messages[i].im_Data != messages[0].im_Data + i ||
+            messages[i].im_AddressLow != messages[0].im_AddressLow || messages[i].im_AddressHigh ||
+            messages[i].im_Flags != INTF_EDGE) {
+            goto release;
+        }
+    }
+
+    stage = 4;
+    if (AddInterruptServer(irq, INTF_EDGE, &first)) {
+        goto release;
+    }
+
+    stage = 5;
+    if (FreeInterruptMessages(messages, 4) != INTERR_BUSY ||
+        AddInterruptServer(irq, INTF_EDGE, &second)) {
+        goto remove_first;
+    }
+
+    stage = 6;
+    if (!DisableInterrupt(irq) && GetInterruptAttrsA(irq, get) == 2 && servers == 2 && !enabled &&
+        SetInterruptAttrsA(irq, set) == 1 && !a && !b && !EnableInterrupt(irq)) {
+        Delay(5);
+        if (a == 1 && b == 1) {
+            stage = 7;
+        }
+    }
+
+    RemInterruptServer(irq, &second);
+
+    if (stage == 7 && SetInterruptAttrsA(irq, set) == 1) {
+        Delay(5);
+        if (a == 2 && b == 1) {
+            stage = 0;
+        }
+    }
+
+remove_first:
+    RemInterruptServer(irq, &first);
+release:
+    if (FreeInterruptMessages(messages + 1, 3) || FreeInterruptMessages(messages, 1)) {
+        return 8;
+    }
+
+    if (stage) {
+        return stage;
+    }
+
+    if (AllocInterruptMessages(local->ic_Key, 3, 0, messages) || FreeInterruptMessages(messages, 3)) {
+        return 9;
+    }
+
+    return 0;
+}
+
+LONG __attribute__((used, section(".text.entry"))) entry(void)
+{
+    struct ExecBase* SysBase;
+    __asm__ volatile ("move.l 4.w,%0" : "=a"(SysBase));
+    struct DosLibrary* DOSBase = (APTR)OpenLibrary("dos.library", 37);
+
+    if (!DOSBase) {
+        return 20;
+    }
+
+    struct Library* InterruptBase = OpenLibrary(INTERRUPTNAME, INTERRUPT_VERSION);
+    LONG result = 0;
+
+    if (InterruptBase) {
+        result = check(SysBase, DOSBase, InterruptBase);
+        CloseLibrary(InterruptBase);
+    }
+
+    BPTR file = Open("SYS:APICResult", MODE_NEWFILE);
+    char failure[] = "FAIL 0\n";
+
+    if (file) {
+        if (!InterruptBase || result) {
+            failure[5] += result;
+            Write(file, failure, 7);
+        } else {
+            Write(file, (APTR)"PASS\n", 5);
+        }
+
+        Close(file);
+    }
+
+    CloseLibrary((struct Library*)DOSBase);
+    return file && InterruptBase && !result ? 0 : 20;
+}

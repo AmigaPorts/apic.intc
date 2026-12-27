@@ -17,6 +17,7 @@
 #include "dispatch.h"
 #include "arrival.h"
 #include "sources.h"
+#include "module.h"
 
 #define IRQ_SPURIOUS 1023
 
@@ -53,7 +54,7 @@ extern const UBYTE rom_end;
 static const char library_name[] = LIBRARY_NAME;
 static const char compatibility_name[] = "gic400.library";
 static const char library_id[] = VERSION_STRING;
-static const char compatibility_id[] = COMPATIBILITY_VERSION_STRING " interrupt.library alias";
+static const char compatibility_id[] = COMPATIBILITY_VERSION_STRING " apic.intc alias";
 static const char dispatcher_name[] = "PC interrupt dispatcher";
 static struct Library* residentInit(ULONG seglist asm("a0"), struct ExecBase* exec_base asm("a6"));
 const struct Resident interruptResident __attribute__((used, aligned(2))) = {
@@ -342,8 +343,8 @@ static ULONG dispatch(struct PcInterruptBase* base asm("a1"))
     return (ULONG)irq >= INTERRUPT_SHARED_FIRST;
 }
 
-static LONG addServer(ULONG irq asm("d0"), UBYTE priority asm("d1"), BOOL edge asm("d2"),
-    struct Interrupt* interrupt asm("a1"), struct PcInterruptBase* base asm("a6"))
+static LONG installServer(struct PcInterruptBase* base, ULONG irq, UBYTE priority, UBYTE mask,
+    UBYTE flags, struct Interrupt* interrupt)
 {
     if (!interrupt || !interrupt->is_Code) {
         return GIC400_ERR_INVALID_ARGUMENT;
@@ -362,7 +363,7 @@ static LONG addServer(ULONG irq asm("d0"), UBYTE priority asm("d1"), BOOL edge a
         result = state->handlers[irq] == interrupt ? 0 : GIC400_ERR_ALREADY_REGISTERED;
     }
     else {
-        result = configureSource(state, irq, (state->config[irq] & ~IRQ_EDGE) | (edge ? IRQ_EDGE : 0));
+        result = configureSource(state, irq, (state->config[irq] & ~mask) | flags);
 
         if (!result) {
             struct PendingInterruptState previous;
@@ -388,6 +389,12 @@ static LONG addServer(ULONG irq asm("d0"), UBYTE priority asm("d1"), BOOL edge a
     wake(state);
     unlockInterrupts(lock);
     return result;
+}
+
+static LONG addServer(ULONG irq asm("d0"), UBYTE priority asm("d1"), BOOL edge asm("d2"),
+    struct Interrupt* interrupt asm("a1"), struct PcInterruptBase* base asm("a6"))
+{
+    return installServer(base, irq, priority, IRQ_EDGE, edge ? IRQ_EDGE : 0, interrupt);
 }
 
 static LONG remServer(ULONG irq asm("d0"), struct Interrupt* interrupt asm("a1"),
@@ -856,6 +863,7 @@ static BOOL initController(struct PcInterruptState* state)
         goto done;
     }
 
+    APTR local = window.key;
     struct InterruptTarget target;
     LONG id = localApicId(&state->local_apic);
     if (id < 0 || readInterruptTarget(DeviceTreeBase, platform, id, &target) || target.cpu != 0) {
@@ -926,6 +934,19 @@ static BOOL initController(struct PcInterruptState* state)
         goto done;
     }
 
+    struct Library* core = OpenLibrary(INTERRUPTNAME, INTERRUPT_VERSION);
+
+    if (!core) {
+        goto done;
+    }
+
+    if (!registerControllers(state->bases[0], &state->domains, local, core)) {
+        CloseLibrary(core);
+        goto done;
+    }
+
+    // The core retains controller callbacks and their data after clients close.
+    ++state->bases[0]->library.lib_OpenCnt;
     state->arrival = (struct InterruptArrival) { &state->domains, &state->vectors, &state->local_apic,
         &state->pending, &state->messages };
     state->dispatcher.is_Node.ln_Type = state->collector.is_Node.ln_Type = NT_INTERRUPT;
@@ -1072,6 +1093,122 @@ static LONG freeMessages(ULONG first_irq asm("d0"), ULONG count asm("d1"), struc
 done:
     unlockInterrupts(lock);
     return result;
+}
+
+LONG decodePin(struct PcInterruptBase* base, APTR key, const ULONG* cells, ULONG count, ULONG* irq, ULONG* flags)
+{
+    struct InterruptRoute route;
+    LONG result = resolveInterrupt(key, (const UBYTE*)cells, count, &route, base);
+
+    if (!result) {
+        *irq = route.irq;
+        *flags = (route.edge ? INTF_EDGE : 0) | (route.active_low ? INTF_ACTIVE_LOW : 0);
+    }
+
+    return result;
+}
+
+LONG startLine(struct PcInterruptBase* base, ULONG irq, ULONG flags, struct Interrupt* target)
+{
+    UBYTE config = (flags & INTF_EDGE ? IRQ_EDGE : 0) | (flags & INTF_ACTIVE_LOW ? IRQ_LOW : 0);
+
+    return installServer(base, irq, base->state->pending.priority[irq], IRQ_EDGE | IRQ_LOW, config, target);
+}
+
+void stopLine(struct PcInterruptBase* base, ULONG irq)
+{
+    struct InterruptLock lock = lockInterrupts();
+
+    // The core can free a chain as soon as Shutdown returns.
+    if (remServer(irq, base->state->handlers[irq], base)) {
+        __builtin_trap();
+    }
+
+    unlockInterrupts(lock);
+}
+
+void retargetLine(struct PcInterruptBase* base, ULONG irq, struct Interrupt* target)
+{
+    struct InterruptLock lock = lockInterrupts();
+    base->state->handlers[irq] = target;
+    unlockInterrupts(lock);
+}
+
+BOOL readLine(struct PcInterruptBase* base, ULONG irq, ULONG tag, ULONG* value)
+{
+    struct PendingInterruptState current;
+    struct InterruptLock lock = lockInterrupts();
+    LONG result = getPendingInterruptState(&base->state->pending, irq, &current);
+    UBYTE routes = base->state->routes[irq];
+    unlockInterrupts(lock);
+
+    if (result) {
+        return FALSE;
+    }
+
+    switch (tag) {
+        case INTA_Enabled:
+            *value = current.enabled;
+            break;
+        case INTA_Pending:
+            *value = current.pending;
+            break;
+        case INTA_Active:
+            *value = current.active;
+            break;
+        case INTA_Priority:
+            *value = current.priority;
+            break;
+        case INTA_CPUs:
+            *value = routes;
+            break;
+        default:
+            return FALSE;
+    }
+
+    return TRUE;
+}
+
+BOOL writeLine(struct PcInterruptBase* base, ULONG irq, ULONG tag, ULONG value)
+{
+    switch (tag) {
+        case INTA_Enabled:
+            return !changeState(base, irq, INTERRUPT_ENABLED, !!value);
+        case INTA_Pending:
+            return !changeState(base, irq, INTERRUPT_PENDING, !!value);
+        case INTA_Active:
+            return !changeState(base, irq, INTERRUPT_ACTIVE, !!value);
+        case INTA_Priority:
+            return value <= 255 && !changeState(base, irq, INTERRUPT_PRIORITY, value);
+        case INTA_CPUs:
+            return value <= 1 && !route(base, irq, 0, value != 0);
+        default:
+            return FALSE;
+    }
+}
+
+LONG allocateCoreBlock(struct PcInterruptBase* base, ULONG count, struct InterruptMessage* messages)
+{
+    struct InterruptLock lock = lockInterrupts();
+    LONG status = allocMessages(count, messages, base);
+
+    if (!status) {
+        splitMessageBlock(&base->state->messages, messages[0].irq, count);
+    }
+
+    unlockInterrupts(lock);
+    return status;
+}
+
+LONG releaseCoreVector(struct PcInterruptBase* base, ULONG irq)
+{
+    clearPending(irq, base);
+    return freeMessages(irq, 1, base);
+}
+
+struct MessageInterrupts* messageRegistry(struct PcInterruptBase* base)
+{
+    return &base->state->messages;
 }
 
 static const APTR function_table[] = {

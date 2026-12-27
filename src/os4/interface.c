@@ -20,6 +20,10 @@ static ULONG release(struct InterruptIFace* self)
 // Both library names refer to the same open controller.
 static struct ApicState* controller(struct InterruptIFace* self)
 {
+    if (self->Data.LibBase->lib_Version >= 2 && self->Data.NegativeSize >= sizeof(struct ApicState*)) {
+        return ((struct ApicState**)self)[-1];
+    }
+
     struct ApicLibraryBase* base = (struct ApicLibraryBase*)self->Data.LibBase;
     return base->state;
 }
