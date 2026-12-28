@@ -38,10 +38,28 @@ static BOOL checkOwners(struct ExecBase* SysBase, struct Library* InterruptBase,
     return passed;
 }
 
-static ULONG countInterrupt(volatile ULONG* count asm("a1"))
+struct Delivery {
+    volatile ULONG* count;
+    volatile ULONG position;
+    ULONG claim;
+};
+
+static ULONG recordInterrupt(struct Delivery* delivery asm("a1"))
 {
-    ++*count;
-    return 0;
+    delivery->position = ++*delivery->count;
+    return delivery->claim;
+}
+
+static BOOL enablePending(struct Library* InterruptBase, ULONG irq, ULONG expected)
+{
+    ULONG servers, enabled, pending;
+    struct TagItem get[] = {
+        {INTA_Servers, (ULONG)&servers}, {INTA_Enabled, (ULONG)&enabled},
+        {INTA_Pending, (ULONG)&pending}, {TAG_DONE, 0}
+    };
+
+    return GetInterruptAttrsA(irq, get) == 3 && servers == expected && !enabled && pending &&
+        !EnableInterrupt(irq);
 }
 
 static BOOL checkMessageTriggers(struct Library* InterruptBase, ULONG irq, struct Interrupt* server)
@@ -141,12 +159,12 @@ static LONG check(struct ExecBase* SysBase, struct DosLibrary* DOSBase, struct L
 
     LONG stage = 3;
     ULONG irq = messages[0].im_Number;
-    volatile ULONG a = 0, b = 0;
-    struct Interrupt first = { .is_Data = (APTR)&a, .is_Code = (APTR)countInterrupt };
-    struct Interrupt second = { .is_Data = (APTR)&b, .is_Code = (APTR)countInterrupt };
-    ULONG servers = 0, enabled = 0;
-    struct TagItem get[] = {
-        {INTA_Servers, (ULONG)&servers}, {INTA_Enabled, (ULONG)&enabled}, {TAG_DONE, 0}
+    volatile ULONG count = 0;
+    struct Delivery observer = { .count = &count };
+    struct Delivery claimant = { .count = &count, .claim = 1 };
+    struct Interrupt first = { .is_Data = &observer, .is_Code = (APTR)recordInterrupt };
+    struct Interrupt second = {
+        .is_Node.ln_Pri = 10, .is_Data = &claimant, .is_Code = (APTR)recordInterrupt
     };
     struct TagItem set[] = {{INTA_Pending, TRUE}, {TAG_DONE, 0}};
 
@@ -170,24 +188,28 @@ static LONG check(struct ExecBase* SysBase, struct DosLibrary* DOSBase, struct L
     stage = 5;
     if (FreeInterruptMessages(messages, 4) != INTERR_BUSY ||
         AddInterruptServer(irq, INTF_EDGE | INTF_ACTIVE_LOW, &first) != INTERR_TRIGGER ||
+        DisableInterrupt(irq) || SetInterruptAttrsA(irq, set) != 1 ||
         AddInterruptServer(irq, INTF_EDGE, &second)) {
         goto remove_first;
     }
 
+    // The masked request must reach the new chain in priority order.
+    // A claim by the higher-priority server must not skip the other one.
     stage = 6;
-    if (!DisableInterrupt(irq) && GetInterruptAttrsA(irq, get) == 2 && servers == 2 && !enabled &&
-        SetInterruptAttrsA(irq, set) == 1 && !a && !b && !EnableInterrupt(irq)) {
+    if (!count && enablePending(InterruptBase, irq, 2)) {
         Delay(5);
-        if (a == 1 && b == 1) {
+        if (count == 2 && claimant.position == 1 && observer.position == 2) {
             stage = 7;
         }
     }
 
+    // Queue another request before switching back to direct delivery.
+    BOOL queued = stage == 7 && !DisableInterrupt(irq) && SetInterruptAttrsA(irq, set) == 1;
     RemInterruptServer(irq, &second);
 
-    if (stage == 7 && SetInterruptAttrsA(irq, set) == 1) {
+    if (queued && count == 2 && enablePending(InterruptBase, irq, 1)) {
         Delay(5);
-        if (a == 2 && b == 1) {
+        if (count == 3 && claimant.position == 1 && observer.position == 3) {
             stage = 0;
         }
     }
