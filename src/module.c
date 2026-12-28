@@ -35,7 +35,16 @@ static LONG decode(struct InterruptController* controller APIC_REG("a0"), const 
 static LONG startup(struct InterruptController* controller APIC_REG("a0"), ULONG line APIC_REG("d0"),
     ULONG flags APIC_REG("d1"), struct Interrupt* target APIC_REG("a1"))
 {
-    return startLine(controller->ic_Data, controller->ic_FirstNumber + line, flags, target);
+    ULONG irq = controller->ic_FirstNumber + line;
+    LONG status = startLine(controller->ic_Data, irq, flags, target);
+
+    // The legacy API reports an unsupported MSI trigger as a routing error.
+    // Keep that result for wired pins and translate only message failures.
+    if (status == GIC400_ERR_NOT_ROUTABLE && isMessageInterrupt(messageRegistry(controller->ic_Data), irq)) {
+        return INTERR_UNSUPPORTED;
+    }
+
+    return status;
 }
 
 static void shutdown(struct InterruptController* controller APIC_REG("a0"), ULONG line APIC_REG("d0"))

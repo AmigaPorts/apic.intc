@@ -44,6 +44,33 @@ static ULONG countInterrupt(volatile ULONG* count asm("a1"))
     return 0;
 }
 
+static BOOL checkMessageTriggers(struct Library* InterruptBase, ULONG irq, struct Interrupt* server)
+{
+    const ULONG triggers[] = {0, INTF_ACTIVE_LOW, INTF_EDGE | INTF_ACTIVE_LOW};
+    ULONG servers, enabled, cpus;
+    struct TagItem get[] = {
+        {INTA_Servers, (ULONG)&servers}, {INTA_Enabled, (ULONG)&enabled},
+        {INTA_CPUs, (ULONG)&cpus}, {TAG_DONE, 0}
+    };
+
+    // APIC messages support rising edges only. A rejected first server
+    // must leave the line idle for the subsequent valid registration.
+    for (ULONG i = 0; i < sizeof(triggers) / sizeof(triggers[0]); ++i) {
+        LONG result = AddInterruptServer(irq, triggers[i], server);
+
+        if (result == INTERR_OK) {
+            RemInterruptServer(irq, server);
+            return FALSE;
+        }
+
+        if (result != INTERR_UNSUPPORTED || GetInterruptAttrsA(irq, get) != 3 || servers || enabled || cpus) {
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
 // Exercise the controller's writable attributes without installing a server
 // or programming a device. No hardware delivery can be in flight here.
 static BOOL releaseIdleMessages(struct Library* InterruptBase, APTR key)
@@ -136,12 +163,13 @@ static LONG check(struct ExecBase* SysBase, struct DosLibrary* DOSBase, struct L
     }
 
     stage = 4;
-    if (AddInterruptServer(irq, INTF_EDGE, &first)) {
+    if (!checkMessageTriggers(InterruptBase, irq, &first) || AddInterruptServer(irq, INTF_EDGE, &first)) {
         goto release;
     }
 
     stage = 5;
     if (FreeInterruptMessages(messages, 4) != INTERR_BUSY ||
+        AddInterruptServer(irq, INTF_EDGE | INTF_ACTIVE_LOW, &first) != INTERR_TRIGGER ||
         AddInterruptServer(irq, INTF_EDGE, &second)) {
         goto remove_first;
     }
