@@ -21,6 +21,8 @@ struct ApicQueue {
     UBYTE config[INTERRUPT_IRQ_LIMIT];
     unsigned wake_vector;
     bool wake_outstanding;
+    struct Interrupt* soft_interrupt;
+    bool soft_queued;
     struct Interrupt* handlers[INTERRUPT_IRQ_LIMIT];
     struct PendingInterruptDispatch dispatch;
 };

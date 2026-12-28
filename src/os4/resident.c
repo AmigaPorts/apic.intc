@@ -139,12 +139,46 @@ static struct Library* createBase(struct ExecIFace* exec, struct ApicState* stat
     return library;
 }
 
+static ULONG dispatchSoftware(struct ExceptionContext* context, struct ExecBase* sys, APTR data)
+{
+    (void)sys;
+    struct ApicState* state = data;
+    struct ApicQueue* queue = state->queue;
+
+    state->exec->Disable();
+    queue->soft_queued = false;
+
+    // Recheck after Exec's Disable/Enable gate. The original request may
+    // have been cancelled or superseded by a device interrupt.
+    LONG irq = highestPendingInterrupt(&queue->pending);
+    if (irq >= 0 && (queue->pending.software[irq / 32] & (1UL << (irq & 31)))) {
+        dispatchApicInterrupt(state, context);
+    }
+
+    state->exec->Enable();
+    return 0;
+}
+
 // Keep the original main interface on interrupt.library for existing OS4
 // binaries. Its private data names the same APIC state as the driver and alias.
 static BOOL publishControllers(struct SharedController* shared)
 {
     struct ApicState* state = &shared->state;
     struct ExecIFace* exec = state->exec;
+    const struct TagItem softTags[] = {
+        { ASOINTR_SoftInt, TRUE },
+        { ASOINTR_Name, (ULONG)name },
+        { ASOINTR_Code, (ULONG)dispatchSoftware },
+        { ASOINTR_Data, (ULONG)state },
+        { TAG_DONE, 0 }
+    };
+
+    state->queue->soft_interrupt = exec->AllocSysObject(ASOT_INTERRUPT, softTags);
+    if (!state->queue->soft_interrupt) {
+        return FALSE;
+    }
+
+    state->queue->dispatch.paused = false;
     struct Library* core = exec->OpenLibrary("interrupt.library", 2);
 
     if (!core) {

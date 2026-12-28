@@ -228,6 +228,10 @@ static void releaseResources(struct ApicState* state)
     APTR DeviceTreeBase = state->tree;
 
     if (state->queue) {
+        if (state->queue->soft_interrupt) {
+            exec->FreeSysObject(ASOT_INTERRUPT, state->queue->soft_interrupt);
+        }
+
         exec->FreeVec(state->queue);
     }
 
@@ -273,7 +277,7 @@ static LONG checkIdle(const struct ApicState* state)
     const struct ApicQueue* queue = state->queue;
     const struct PendingInterrupts* pending = &queue->pending;
 
-    if (queue->messages.blocks || pending->depth || queue->wake_outstanding ||
+    if (queue->messages.blocks || pending->depth || queue->wake_outstanding || queue->soft_queued ||
         localApicId(&state->local) != (LONG)state->destination) {
         return GIC400_ERR_NOT_READY;
     }

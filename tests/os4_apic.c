@@ -414,8 +414,14 @@ static void checkQueue(struct ApicState* state)
     CHECK(!setApicPolarity(state, message.irq, FALSE));
     CHECK(setApicPolarity(state, message.irq, TRUE) == GIC400_ERR_NOT_ROUTABLE);
     CHECK(queue->config[message.irq] == IRQ_EDGE && !disabled);
+    // A real arrival has priority regardless of the order of the two requests.
+    CHECK(!changeApicInterrupt(state, message.irq, INTERRUPT_PENDING, 1));
+    CHECK(queue->pending.software[2] == 1);
     memory[0x110] = 2;
     CHECK(collectPendingInterrupt(&queue->arrival) == 1);
+    CHECK(!queue->pending.software[2]);
+    CHECK(!changeApicInterrupt(state, message.irq, INTERRUPT_PENDING, 1));
+    CHECK(!queue->pending.software[2]);
     memory[0x110] = 0;
     CHECK(!getPendingInterruptState(&queue->pending, message.irq, &current) && current.pending);
     CHECK(setApicPolarity(state, message.irq, FALSE) == GIC400_ERR_NOT_READY);

@@ -72,6 +72,11 @@ int32_t setPendingInterruptState(struct PendingInterrupts* interrupts, unsigned 
             break;
         case INTERRUPT_PENDING:
             bitmap = interrupts->pending;
+#ifdef __amigaos4__
+            // A collected device interrupt takes precedence over a coalesced
+            // software request. Only the OS4 attribute setter opts back in.
+            interrupts->software[irq / 32] &= ~(UINT32_C(1) << (irq & 31));
+#endif
             break;
         case INTERRUPT_ACTIVE:
             bitmap = interrupts->active;

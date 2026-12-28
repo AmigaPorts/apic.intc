@@ -10,6 +10,10 @@ struct PendingInterrupts {
     uint32_t available[INTERRUPT_WORDS];
     uint32_t enabled[INTERRUPT_WORDS], routed[INTERRUPT_WORDS];
     uint32_t pending[INTERRUPT_WORDS], active[INTERRUPT_WORDS], running[INTERRUPT_WORDS];
+#ifdef __amigaos4__
+    // Only software requests can run without a hardware exception frame.
+    uint32_t software[INTERRUPT_WORDS];
+#endif
     uint8_t priority[INTERRUPT_IRQ_LIMIT];
     uint16_t stack[256];
     uint8_t running_priority[256];

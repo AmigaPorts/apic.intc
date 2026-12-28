@@ -22,7 +22,21 @@ static LONG requestWake(struct ApicState* state)
 static LONG wakePending(struct ApicState* state)
 {
     struct ApicQueue* queue = state->queue;
-    if (queue->dispatch.paused || highestPendingInterrupt(&queue->pending) < 0) {
+    if (queue->dispatch.paused) {
+        return 0;
+    }
+
+    LONG irq = highestPendingInterrupt(&queue->pending);
+    if (irq < 0) {
+        return 0;
+    }
+
+    if (queue->soft_interrupt && (queue->pending.software[irq / 32] & (1UL << (irq & 31)))) {
+        if (!queue->soft_queued) {
+            queue->soft_queued = true;
+            state->exec->Cause(queue->soft_interrupt);
+        }
+
         return 0;
     }
 
@@ -227,9 +241,17 @@ static LONG changeField(struct ApicState* state, ULONG irq, enum InterruptStateF
         }
     }
 
+    uint32_t* software = &queue->pending.software[irq / 32];
+    uint32_t previous_software = *software;
     status = setPendingInterruptState(&queue->pending, irq, field, value);
     if (status) {
         return status;
+    }
+
+    if (field == INTERRUPT_PENDING && value) {
+        // A second request cannot turn an already collected device event
+        // into a software interrupt.
+        *software = previous.pending ? previous_software : previous_software | (1UL << (irq & 31));
     }
 
     status = updateMask(queue, irq);
@@ -243,6 +265,7 @@ static LONG changeField(struct ApicState* state, ULONG irq, enum InterruptStateF
             field == INTERRUPT_PENDING ? previous.pending :
             field == INTERRUPT_ACTIVE ? previous.active : previous.priority;
         setPendingInterruptState(&queue->pending, irq, field, old);
+        *software = previous_software;
         updateMask(queue, irq);
     }
 
