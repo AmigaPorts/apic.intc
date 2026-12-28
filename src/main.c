@@ -1202,8 +1202,16 @@ LONG allocateCoreBlock(struct PcInterruptBase* base, ULONG count, struct Interru
 
 LONG releaseCoreVector(struct PcInterruptBase* base, ULONG irq)
 {
-    clearPending(irq, base);
-    return freeMessages(irq, 1, base);
+    struct InterruptLock lock = lockInterrupts();
+    struct PcInterruptState* state = base->state;
+
+    if (!state->handlers[irq]) {
+        clearIdleMessage(&state->pending, irq);
+    }
+
+    LONG status = freeMessages(irq, 1, base);
+    unlockInterrupts(lock);
+    return status;
 }
 
 struct MessageInterrupts* messageRegistry(struct PcInterruptBase* base)

@@ -44,3 +44,20 @@ static inline void splitMessageBlock(struct MessageInterrupts* registry, unsigne
         registry->allocation[first + i] = 1;
     }
 }
+
+// The v2 core has removed the last server, but diagnostic attributes can
+// still be set even on a line that never had one. Discard only software
+// state under the controller lock. A running callback owns its completion.
+static inline void clearIdleMessage(struct PendingInterrupts* pending, unsigned irq)
+{
+    unsigned bank = irq / 32;
+    uint32_t bit = UINT32_C(1) << (irq & 31);
+
+    if ((pending->running[bank] | pending->enabled[bank]) & bit) {
+        return;
+    }
+
+    pending->routed[bank] &= ~bit;
+    pending->pending[bank] &= ~bit;
+    pending->active[bank] &= ~bit;
+}

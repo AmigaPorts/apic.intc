@@ -121,6 +121,13 @@ LONG allocateCoreBlock(ApicOwner* state, ULONG count, struct InterruptMessage* m
 
 LONG releaseCoreVector(ApicOwner* state, ULONG irq)
 {
-    changeApicInterrupt(state, irq, INTERRUPT_PENDING, 0);
-    return freeApicMessages(state, irq, 1);
+    state->exec->Disable();
+
+    if (!state->queue->handlers[irq]) {
+        clearIdleMessage(&state->queue->pending, irq);
+    }
+
+    LONG status = freeApicMessages(state, irq, 1);
+    state->exec->Enable();
+    return status;
 }

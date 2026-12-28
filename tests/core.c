@@ -14,6 +14,44 @@ static ULONG countInterrupt(volatile ULONG* count asm("a1"))
     return 0;
 }
 
+// Exercise the controller's writable attributes without installing a server
+// or programming a device. No hardware delivery can be in flight here.
+static BOOL releaseIdleMessages(struct Library* InterruptBase, APTR key)
+{
+    struct InterruptMessage messages[3];
+    const ULONG attrs[] = {INTA_CPUs, INTA_Pending, INTA_Active};
+    ULONG value;
+    struct TagItem get[] = {{INTA_Enabled, (ULONG)&value}, {TAG_DONE, 0}};
+
+    if (AllocInterruptMessages(key, 3, 0, messages)) {
+        return FALSE;
+    }
+
+    BOOL configured = TRUE;
+    for (ULONG i = 0; i < 3; ++i) {
+        struct TagItem set[] = {{attrs[i], 1}, {TAG_DONE, 0}};
+        ULONG irq = messages[i].im_Number;
+
+        if (SetInterruptAttrsA(irq, set) != 1 || GetInterruptAttrsA(irq, get) != 1 || value) {
+            configured = FALSE;
+            break;
+        }
+    }
+
+    if (FreeInterruptMessages(messages, 3) || !configured) {
+        return FALSE;
+    }
+
+    // APIC attributes exist only while the message has a vector.
+    for (ULONG i = 0; i < 3; ++i) {
+        if (GetInterruptAttrsA(messages[i].im_Number, get)) {
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
 static LONG check(struct ExecBase* SysBase, struct DosLibrary* DOSBase, struct Library* InterruptBase)
 {
     struct InterruptController* wired = NULL;
@@ -103,7 +141,7 @@ release:
         return stage;
     }
 
-    if (AllocInterruptMessages(local->ic_Key, 3, 0, messages) || FreeInterruptMessages(messages, 3)) {
+    if (!releaseIdleMessages(InterruptBase, local->ic_Key)) {
         return 9;
     }
 
