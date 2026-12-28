@@ -9,6 +9,7 @@
 #include <interfaces/exec.h>
 #include <interrupt/mmio.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,7 +20,7 @@
 #define CHECK(condition) do { if (!(condition)) { abort(); } } while (0)
 
 enum { PAGE = 4096 };
-static UBYTE memory[3 * PAGE] __attribute__((aligned(PAGE)));
+static UBYTE* memory;
 static struct ExecBase sys;
 static struct Library resource;
 static struct DeviceTreeIFace tree;
@@ -128,7 +129,7 @@ static void cpuInfo(struct ExecIFace* self, const struct TagItem* tags)
 static ULONG bit(APTR ptr)
 {
     ULONG offset = (ULONG)ptr - (ULONG)memory;
-    CHECK(offset < sizeof(memory) && !(offset % PAGE));
+    CHECK(offset < 3 * PAGE && !(offset % PAGE));
     return 1UL << (offset / PAGE);
 }
 
@@ -604,6 +605,10 @@ static void checkReservations(struct ApicState* state)
 
 int main(void)
 {
+    // AmigaOS 4 can relocate static data to an address between page boundaries.
+    static UBYTE storage[4 * PAGE];
+    memory = (UBYTE*)(((uintptr_t)storage + PAGE - 1) & ~(uintptr_t)(PAGE - 1));
+
     checkBlocks();
 
     struct ExecIFace exec = {
