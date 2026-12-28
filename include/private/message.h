@@ -4,10 +4,14 @@
 #include "vector.h"
 #include <libraries/gic400.h>
 
+// A legacy block starts with its size (1..32). A v2 vector is individually
+// releasable, but it does not belong to a legacy block of size one.
+enum { MESSAGE_CORE = 254, MESSAGE_CONTINUATION = 255 };
+
 struct MessageInterrupts {
     unsigned first_irq, blocks;
     uint8_t allocation[INTERRUPT_IRQ_LIMIT];
-    uint32_t core_messages[INTERRUPT_WORDS], retiring[INTERRUPT_WORDS];
+    uint32_t retiring[INTERRUPT_WORDS];
 };
 
 // Initialize above all firmware-described wired IRQs. The owner retains this
@@ -34,6 +38,10 @@ int32_t allocateMessageInterrupts(struct MessageInterrupts* messages, struct Int
 int32_t freeMessageInterrupts(struct MessageInterrupts* messages, struct InterruptVectors* vectors,
     const struct LocalApic* apic, struct PendingInterrupts* pending, unsigned first_irq, unsigned count);
 
+// Only the v2 controller may return a split vector, after its last server leaves.
+int32_t freeCoreMessage(struct MessageInterrupts* messages, struct InterruptVectors* vectors,
+    const struct LocalApic* apic, struct PendingInterrupts* pending, unsigned irq);
+
 // interrupt.library may release individual lines from an aligned MSI block.
 // The caller holds the same exclusion used to allocate the block.
 static inline void splitMessageBlock(struct MessageInterrupts* registry, unsigned first, unsigned count)
@@ -41,7 +49,7 @@ static inline void splitMessageBlock(struct MessageInterrupts* registry, unsigne
     registry->blocks += count - 1;
 
     for (unsigned i = 0; i < count; ++i) {
-        registry->allocation[first + i] = 1;
+        registry->allocation[first + i] = MESSAGE_CORE;
     }
 }
 

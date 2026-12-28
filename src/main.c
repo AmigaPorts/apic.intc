@@ -1204,12 +1204,18 @@ LONG releaseCoreVector(struct PcInterruptBase* base, ULONG irq)
 {
     struct InterruptLock lock = lockInterrupts();
     struct PcInterruptState* state = base->state;
+    LONG status = GIC400_ERR_NOT_READY;
 
     if (!state->handlers[irq]) {
-        clearIdleMessage(&state->pending, irq);
+        status = freeCoreMessage(&state->messages, &state->vectors, &state->local_apic, &state->pending, irq);
     }
 
-    LONG status = freeMessages(irq, 1, base);
+    if (!status) {
+        state->max_irqs = state->pending.max_irqs;
+        state->config[irq] = 0;
+        state->routes[irq] = 0;
+    }
+
     unlockInterrupts(lock);
     return status;
 }

@@ -70,14 +70,13 @@ static void retireMessage(ApicOwner* base, ULONG irq)
     ULONG bank = irq / 32;
     uint32_t bit = UINT32_C(1) << (irq & 31);
 
-    if (!(state->core_messages[bank] & bit)) {
+    if (state->allocation[irq] != MESSAGE_CORE) {
         return;
     }
 
     if (releaseCoreVector(base, irq)) {
         state->retiring[bank] |= bit;
     } else {
-        state->core_messages[bank] &= ~bit;
         state->retiring[bank] &= ~bit;
     }
 }
@@ -111,7 +110,6 @@ static LONG takeMessages(ApicOwner* base, ULONG count, ULONG flags, struct CoreM
         // changes, and only for messages owned by interrupt.library.
         for (ULONG i = 0; i < width; ++i) {
             ULONG irq = block[i].irq;
-            state->core_messages[irq / 32] |= UINT32_C(1) << (irq & 31);
             messages[first + i] = (struct CoreMessage) {
                 irq, INTF_EDGE, block[i].address_high, block[i].address_low, block[i].data
             };

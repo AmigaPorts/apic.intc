@@ -8,6 +8,36 @@
 #include <proto/dos.h>
 #include <proto/interrupt.h>
 
+// The v1 SDK uses different layouts for the same structure names.
+BOOL allocateLegacy(struct Library* base, ULONG* irq);
+BOOL checkLegacyRelease(struct Library* base, ULONG irq, BOOL owned);
+
+static BOOL checkOwners(struct ExecBase* SysBase, struct Library* InterruptBase, ULONG core_irq)
+{
+    struct Library* apic = OpenLibrary("apic.intc", 1);
+    struct Library* alias = OpenLibrary("gic400.library", 1);
+    struct InterruptMessage legacy = {0};
+    BOOL passed = FALSE;
+
+    if (apic && alias && allocateLegacy(apic, &legacy.im_Number)) {
+        // The v2 controller must ignore a number held by the legacy API.
+        // Only v2 may release the other number, even before a server joins.
+        FreeInterruptMessages(&legacy, 1);
+        passed = checkLegacyRelease(alias, legacy.im_Number, TRUE) &&
+            checkLegacyRelease(apic, core_irq, FALSE) && checkLegacyRelease(alias, core_irq, FALSE);
+    }
+
+    if (alias) {
+        CloseLibrary(alias);
+    }
+
+    if (apic) {
+        CloseLibrary(apic);
+    }
+
+    return passed;
+}
+
 static ULONG countInterrupt(volatile ULONG* count asm("a1"))
 {
     ++*count;
@@ -99,6 +129,10 @@ static LONG check(struct ExecBase* SysBase, struct DosLibrary* DOSBase, struct L
             messages[i].im_Flags != INTF_EDGE) {
             goto release;
         }
+    }
+
+    if (!checkOwners(SysBase, InterruptBase, irq)) {
+        goto release;
     }
 
     stage = 4;

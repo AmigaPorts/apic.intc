@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "message.h"
 
-#define MESSAGE_CONTINUATION 255
-
 int32_t initMessageInterrupts(unsigned first_irq, struct MessageInterrupts* messages)
 {
     if (!messages || first_irq < INTERRUPT_SHARED_FIRST || first_irq > INTERRUPT_IRQ_LIMIT) {
@@ -127,13 +125,17 @@ int32_t allocateMessageInterrupts(struct MessageInterrupts* messages, struct Int
     return 0;
 }
 
-int32_t freeMessageInterrupts(struct MessageInterrupts* messages, struct InterruptVectors* vectors,
-    const struct LocalApic* apic, struct PendingInterrupts* pending, unsigned first_irq, unsigned count)
+static int32_t releaseMessages(struct MessageInterrupts* messages, struct InterruptVectors* vectors,
+    const struct LocalApic* apic, struct PendingInterrupts* pending, unsigned first_irq, unsigned count, bool core)
 {
     if (!valid(messages, vectors, apic, pending, count) || first_irq < messages->first_irq ||
         first_irq >= INTERRUPT_IRQ_LIMIT || count > INTERRUPT_IRQ_LIMIT - first_irq ||
-        messages->allocation[first_irq] != count || !messages->blocks) {
+        messages->allocation[first_irq] != (core ? MESSAGE_CORE : count) || !messages->blocks) {
         return GIC400_ERR_INVALID_ARGUMENT;
+    }
+
+    if (core) {
+        clearIdleMessage(pending, first_irq);
     }
 
     struct InterruptVectors candidate = *vectors;
@@ -180,4 +182,16 @@ int32_t freeMessageInterrupts(struct MessageInterrupts* messages, struct Interru
     }
 
     return 0;
+}
+
+int32_t freeMessageInterrupts(struct MessageInterrupts* messages, struct InterruptVectors* vectors,
+    const struct LocalApic* apic, struct PendingInterrupts* pending, unsigned first_irq, unsigned count)
+{
+    return releaseMessages(messages, vectors, apic, pending, first_irq, count, false);
+}
+
+int32_t freeCoreMessage(struct MessageInterrupts* messages, struct InterruptVectors* vectors,
+    const struct LocalApic* apic, struct PendingInterrupts* pending, unsigned irq)
+{
+    return releaseMessages(messages, vectors, apic, pending, irq, 1, true);
 }
