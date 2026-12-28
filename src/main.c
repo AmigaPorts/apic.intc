@@ -6,6 +6,7 @@
 #include <exec/libraries.h>
 #include <exec/memory.h>
 #include <exec/resident.h>
+#include <exec/semaphores.h>
 #include <hardware/intbits.h>
 #define __NOLIBBASE__
 #define EXEC_BASE_NAME (*(struct ExecBase**)4UL)
@@ -30,6 +31,9 @@ struct PcInterruptBase {
 
 struct PcInterruptState {
     struct PcInterruptBase* bases[2];
+    struct SignalSemaphore open_lock;
+    struct Library* core;
+    APTR local_key;
     ULONG seglist, max_irqs, cpu_count, destination;
     struct Interrupt** handlers;
     struct Interrupt dispatcher, collector;
@@ -863,7 +867,7 @@ static BOOL initController(struct PcInterruptState* state)
         goto done;
     }
 
-    APTR local = window.key;
+    state->local_key = window.key;
     struct InterruptTarget target;
     LONG id = localApicId(&state->local_apic);
     if (id < 0 || readInterruptTarget(DeviceTreeBase, platform, id, &target) || target.cpu != 0) {
@@ -934,19 +938,7 @@ static BOOL initController(struct PcInterruptState* state)
         goto done;
     }
 
-    struct Library* core = OpenLibrary(INTERRUPTNAME, INTERRUPT_VERSION);
-
-    if (!core) {
-        goto done;
-    }
-
-    if (!registerControllers(state->bases[0], &state->domains, local, core)) {
-        CloseLibrary(core);
-        goto done;
-    }
-
-    // The core retains controller callbacks and their data after clients close.
-    ++state->bases[0]->library.lib_OpenCnt;
+    InitSemaphore(&state->open_lock);
     state->arrival = (struct InterruptArrival) { &state->domains, &state->vectors, &state->local_apic,
         &state->pending, &state->messages };
     state->dispatcher.is_Node.ln_Type = state->collector.is_Node.ln_Type = NT_INTERRUPT;
@@ -981,9 +973,34 @@ done:
 static struct PcInterruptBase* libOpen(ULONG version asm("d0"), struct PcInterruptBase* base asm("a6"))
 {
     (void)version;
+    struct PcInterruptState* state = base->state;
+
+    // Both names publish the same controllers. OpenLibrary can wait, so
+    // keep the module alive and serialize registration across both bases.
     ++base->library.lib_OpenCnt;
-    base->state->bases[0]->library.lib_Flags &= (UBYTE)~LIBF_DELEXP;
-    base->state->bases[1]->library.lib_Flags &= (UBYTE)~LIBF_DELEXP;
+    ObtainSemaphore(&state->open_lock);
+
+    if (!state->core) {
+        struct Library* core = OpenLibrary(INTERRUPTNAME, INTERRUPT_VERSION);
+
+        if (!core || !registerControllers(state->bases[0], &state->domains, state->local_key, core)) {
+            if (core) {
+                CloseLibrary(core);
+            }
+
+            ReleaseSemaphore(&state->open_lock);
+            --base->library.lib_OpenCnt;
+            return NULL;
+        }
+
+        // The core retains controller callbacks after the last client closes.
+        state->core = core;
+        ++state->bases[0]->library.lib_OpenCnt;
+    }
+
+    state->bases[0]->library.lib_Flags &= (UBYTE)~LIBF_DELEXP;
+    state->bases[1]->library.lib_Flags &= (UBYTE)~LIBF_DELEXP;
+    ReleaseSemaphore(&state->open_lock);
     return base;
 }
 
@@ -1272,6 +1289,15 @@ static struct Library* residentInit(ULONG seglist asm("a0"), struct ExecBase* ex
                 library = &state->bases[0]->library;
                 AddLibrary(library);
                 AddLibrary(&state->bases[1]->library);
+
+                // PCI enumerates message controllers at priority 101, before
+                // the first CIA open. A failed open leaves both names available
+                // for a later retry without reinstalling the Exec servers.
+                struct Library* apic = OpenLibrary((CONST_STRPTR)library_name, LIBRARY_VERSION);
+
+                if (apic) {
+                    CloseLibrary(apic);
+                }
             } else {
 
                 for (unsigned i = 0; i < 2; ++i) {
