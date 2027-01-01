@@ -39,3 +39,7 @@ int32_t ioApicState(const struct IoApic* apic, unsigned pin, struct IoApicState*
 int32_t routeIoApic(const struct IoApic* apic, unsigned pin, unsigned vector,
     unsigned destination, bool active_low, bool level_triggered);
 int32_t maskIoApic(const struct IoApic* apic, unsigned pin, bool masked);
+
+// Release only a quiescent, masked fixed route owned by the caller. Keep the
+// selector lock held and exclude local IRQs until the vector is released.
+int32_t clearIoApicRoute(const struct IoApic* apic, unsigned pin, unsigned vector, unsigned destination);

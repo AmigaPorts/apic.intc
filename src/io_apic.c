@@ -119,6 +119,34 @@ int32_t routeIoApic(const struct IoApic* apic, unsigned pin, unsigned vector,
     return 0;
 }
 
+int32_t clearIoApicRoute(const struct IoApic* apic, unsigned pin, unsigned vector, unsigned destination)
+{
+    if (vector < 32 || vector >= 255 || destination >= 255) {
+        return GIC400_ERR_INVALID_ARGUMENT;
+    }
+
+    struct IoApicState state;
+    int32_t status = ioApicState(apic, pin, &state);
+    if (status) {
+        return status;
+    }
+
+    if (state.vector != vector || state.destination != destination || state.delivery_mode ||
+        state.logical_destination) {
+        return GIC400_ERR_NOT_ROUTABLE;
+    }
+    if (!state.masked || state.delivery_pending || state.remote_irr) {
+        return GIC400_ERR_NOT_READY;
+    }
+
+    // A masked pin with vector zero has no owner. Preserve polarity, trigger
+    // mode and reserved fields. The next owner programs both halves before use.
+    unsigned reg = IOAPIC_ROUTE(pin);
+    writeRegister(apic, reg, readRegister(apic, reg) & ~255u);
+    (void)readRegister(apic, reg);
+    return 0;
+}
+
 int32_t maskIoApic(const struct IoApic* apic, unsigned pin, bool masked)
 {
     int32_t result = validatePin(apic, pin);

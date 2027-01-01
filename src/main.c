@@ -401,6 +401,32 @@ static LONG addServer(ULONG irq asm("d0"), UBYTE priority asm("d1"), BOOL edge a
     return installServer(base, irq, priority, IRQ_EDGE, edge ? IRQ_EDGE : 0, interrupt);
 }
 
+// A masked vector still belongs to this CPU. After the last server leaves,
+// return idle pins to the unassigned state for the next controller owner.
+// Retain the binding if delivery or callback completion still needs it.
+static void releaseIdleRoute(struct PcInterruptState* state, ULONG irq)
+{
+    struct PendingInterruptState current;
+    struct InterruptSource source;
+    if (isMessageInterrupt(&state->messages, irq) ||
+        getPendingInterruptState(&state->pending, irq, &current) || current.enabled || current.routed ||
+        current.pending || current.active || (state->pending.running[irq / 32] & (1UL << (irq & 31))) ||
+        findInterruptSource(&state->domains, irq, &source)) {
+        return;
+    }
+
+    unsigned vector = state->vectors.vector_for_irq[irq];
+    bool pending, active;
+    if (!vector || state->vectors.irq_for_vector[vector] != irq ||
+        localApicStatus(&state->local_apic, vector, &pending, &active) || pending || active) {
+        return;
+    }
+
+    if (!clearIoApicRoute(&source.domain->apic, source.pin, vector, state->destination)) {
+        releaseInterruptVector(&state->vectors, &state->local_apic, irq);
+    }
+}
+
 static LONG remServer(ULONG irq asm("d0"), struct Interrupt* interrupt asm("a1"),
     struct PcInterruptBase* base asm("a6"))
 {
@@ -432,6 +458,7 @@ static LONG remServer(ULONG irq asm("d0"), struct Interrupt* interrupt asm("a1")
             if (irq >= INTERRUPT_SHARED_FIRST) {
                 state->routes[irq] = 0;
                 setPendingInterruptState(&state->pending, irq, INTERRUPT_ROUTED, 0);
+                releaseIdleRoute(state, irq);
             }
         }
     }
