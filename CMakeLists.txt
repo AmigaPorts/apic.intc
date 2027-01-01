@@ -49,20 +49,20 @@ set(INTERRUPT_SDK_ONLY ON)
 add_subdirectory("${PC_INTERRUPT_SOURCE}" sdk)
 unset(INTERRUPT_SDK_ONLY)
 
+sfdc(sfd/apic.sfd)
 if(AMIGAOS4)
     add_subdirectory("${PC_INTERRUPT_SOURCE}/os4" core)
     target_include_directories(interrupt_controller PRIVATE include/os4)
     target_sources(interrupt_controller PRIVATE src/os4/apic_state.c src/os4/delivery.c src/os4/interface.c)
     add_subdirectory(src/os4)
-    add_library(apic INTERFACE)
     target_link_libraries(apic INTERFACE interrupt_mmio)
     target_link_libraries(interrupt_controller PUBLIC interrupt_mmio)
     target_include_directories(apic INTERFACE
         "${CMAKE_CURRENT_SOURCE_DIR}/include/os4"
         "${CMAKE_CURRENT_SOURCE_DIR}/include")
-    install(DIRECTORY include/os4/ DESTINATION Developer/apic/include)
+    install(DIRECTORY include/os4/ "${CMAKE_CURRENT_BINARY_DIR}/include/" DESTINATION Developer/apic/include)
     install(FILES include/libraries/gic400.h DESTINATION Developer/include/libraries)
-    install(FILES sfd/interrupt.sfd DESTINATION Developer/apic/sfd)
+    install(FILES sfd/interrupt.sfd sfd/apic.sfd DESTINATION Developer/apic/sfd)
 
     target_compile_options(interrupt_controller PRIVATE
         -O2 -ffreestanding -fno-common -msdata=none -Wall -Wextra -Werror)
@@ -70,7 +70,6 @@ if(AMIGAOS4)
 endif()
 
 include(cmake/core.cmake)
-sfdc(sfd/apic.sfd)
 target_include_directories(apic INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(interrupt_controller PUBLIC apic)
 target_compile_options(interrupt_controller PRIVATE -O2 -m68040 -fomit-frame-pointer
